@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LGTV Companion
+Comment=Turn LG TVs on and off together with this PC
+Exec=/usr/local/bin/lgtv-companion
+Icon=lgtv-companion
+Categories=Settings;HardwareSettings;
+Keywords=TV;LG;webOS;

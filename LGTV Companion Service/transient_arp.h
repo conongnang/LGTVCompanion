@@ -2,6 +2,7 @@
 #include <optional>
 #include <memory>
 #include <string>
+#ifdef _WIN32
 #include <WS2tcpip.h>
 #include <Iphlpapi.h>
 
@@ -35,4 +36,20 @@ public:
 	~TransientArp() {};
 	void createTransientLocalNetEntry(std::string, unsigned char mac[6], NET_LUID&, std::string&);
 };
+#else
+#include "../Common/platform.h"
 
+// Temporary neighbour (ARP) entry, so that a magic packet can be sent to the IP of a sleeping TV. Needs CAP_NET_ADMIN
+class TransientArp
+{
+private:
+	int if_index_ = 0;
+	uint32_t address_ = 0;
+public:
+	TransientArp() {};
+	~TransientArp();
+	TransientArp(const TransientArp&) = delete;
+	TransientArp& operator=(const TransientArp&) = delete;
+	void createTransientLocalNetEntry(std::string, unsigned char mac[6], NET_LUID&, std::string&);
+};
+#endif

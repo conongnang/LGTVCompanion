@@ -1,4 +1,7 @@
 #pragma once
+#ifndef _WIN32
+#include "../Linux/ipc_v2_linux.h"
+#else
 #include <windows.h>
 #include <string>
 #include <vector>
@@ -81,3 +84,4 @@ private:
 	std::array<wchar_t, 1024> buffer_{};
 	bool running_ = false;
 };
+#endif

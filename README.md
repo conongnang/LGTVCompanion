@@ -89,6 +89,7 @@ With the rise in popularity of using OLED TVs as PC monitors, it is apparent tha
 🔥HOT tip! Enable the built in logger and check the output, it can be very useful for understanding potential issues with the functionality.
 
 ## System requirements
+- Linux (Bazzite): background service, settings window and command line, see [Docs/Linux.md](Docs/Linux.md)
 - The application must be run in a modern windows environment, and any potato running Windows 10 or 11 is fine.
 - A Local Area Network (LAN)
 

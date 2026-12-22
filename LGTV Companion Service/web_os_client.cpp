@@ -1,7 +1,9 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
+#endif
 
 #include "web_os_client.h"
 #include "button_client.h"
@@ -16,12 +18,26 @@
 #include <boost/beast/websocket/ssl.hpp>
 #include <boost/asio.hpp>
 #include <queue>
+#include <list>
+#include <optional>
+#include <mutex>
+#include <iomanip>
+#include <filesystem>
+#ifndef _WIN32
+#include <net/if.h>
+#include <sys/socket.h>
+#endif
 #include <fstream>
 #include <nlohmann/json.hpp>
 
 // timers
 #define			TIMER_LOG_MUTEX						5		// ms wait for thread sync
 #define			TIMER_ASYNC_TIMEOUT					3000	// milliseconds before async_connect and async_handshake SSL timeout
+#ifdef _WIN32
+#define			TIMER_HANDSHAKE_POWER_OFF			TIMER_ASYNC_TIMEOUT
+#else
+#define			TIMER_HANDSHAKE_POWER_OFF			1500	// TVs sometimes ignore a handshake. Leave time for a retry within the 5 seconds that logind allows
+#endif
 #define			TIMER_RETRY_WAIT					2000	// milliseconds to wait before retrying connection
 #define			TIMER_POWER_POLL_WAIT				1000	// milliseconds to wait before sending next power state poll
 #define			TIMER_WOL_WAIT						1000	// milliseconds to  wait before sending next WOL magic packet
@@ -106,6 +122,7 @@ private:
 	std::optional<beast::websocket::stream<beast::tcp_stream>> ws_tcp_;
 	std::optional<beast::websocket::stream<beast::ssl_stream<beast::tcp_stream>>> ws_;
 	beast::flat_buffer buffer_;
+	std::string write_buffer_; // must outlive async_write
 	std::string webos_handshake_;
 	std::string host_;
 	int socket_status_ = SOCKET_DISCONNECTED;
@@ -225,27 +242,28 @@ void WebOsClient::Impl::enqueueWork(Work& work)
 		});
 }
 void WebOsClient::Impl::send(std::string data, std::string log_message) {
+	write_buffer_ = std::move(data);
 	if (device_settings_.ssl)
 	{
 		if(work_.type_ != WORK_KEEPALIVE || LOG_KEEPALIVE)
 		{
 			if(log_message == "")
-				DEBUG("> > > SEND > > >: %1%", data);
+				DEBUG("> > > SEND > > >: %1%", write_buffer_);
 			else
 				DEBUG("> > > SEND > > >: [%1%]", log_message);
 		}
-		ws_->async_write(net::buffer(data), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
+		ws_->async_write(net::buffer(write_buffer_), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
 	}
 	else
 	{
 		if(work_.type_ != WORK_KEEPALIVE || LOG_KEEPALIVE)
 		{
 			if(log_message == "")
-				DEBUG("> > > SEND (non-ssl) > > >: %1%", data);
+				DEBUG("> > > SEND (non-ssl) > > >: %1%", write_buffer_);
 			else
 				DEBUG("> > > SEND (non-ssl) > > >: [%1%]", log_message);
 		}
-		ws_tcp_->async_write(net::buffer(data), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
+		ws_tcp_->async_write(net::buffer(write_buffer_), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
 	}	
 }
 void WebOsClient::Impl::read(void) {
@@ -478,7 +496,7 @@ void WebOsClient::Impl::onConnect(beast::error_code ec, tcp::resolver::results_t
 	socket_status_ = SOCKET_CONNECTING;
 	if(device_settings_.ssl)
 	{
-		beast::get_lowest_layer(*ws_).expires_after(std::chrono::milliseconds(TIMER_ASYNC_TIMEOUT));
+		beast::get_lowest_layer(*ws_).expires_after(std::chrono::milliseconds(work_.type_ == WORK_POWER_OFF ? TIMER_HANDSHAKE_POWER_OFF : TIMER_ASYNC_TIMEOUT));
 		if (!SSL_set_tlsext_host_name(ws_->next_layer().native_handle(), device_settings_.ip.c_str())) // Set SNI Hostname
 		{
 			ec = beast::error_code(static_cast<int>(::ERR_get_error()), net::error::get_ssl_category());
@@ -1154,6 +1172,7 @@ void WebOsClient::Impl::onWOL(beast::error_code ec) {
 				}
 				udp::endpoint local_endpoint;
 				std::string l_ip;
+#ifdef _WIN32
 				if (device_settings_.network_interface_luid != 0)
 				{
 					l_ip = tools::getIPfromLUIDandEndpoint(device_settings_.network_interface_luid, device_settings_.ip);
@@ -1165,6 +1184,7 @@ void WebOsClient::Impl::onWOL(beast::error_code ec) {
 						local_endpoint.port(0);
 					}
 				}
+#endif
 				if (udp_socket_.is_open())
 					udp_socket_.close();
 				udp_socket_.open(udp::v4(), error);
@@ -1175,6 +1195,12 @@ void WebOsClient::Impl::onWOL(beast::error_code ec) {
 					udp_socket_.set_option(boost::asio::socket_base::broadcast(true), error);
 					if (error)
 						DEBUG("Failed to set options for UDP socket");
+#ifndef _WIN32
+					// A broadcast to 255.255.255.255 follows the default route, so choose the interface of the TV's subnet
+					std::string nic = tools::getInterfaceForIP(device_settings_.ip);
+					if (!nic.empty() && setsockopt(udp_socket_.native_handle(), SOL_SOCKET, SO_BINDTODEVICE, nic.c_str(), (socklen_t)nic.size()) != 0)
+						DEBUG("Failed to bind the WOL socket to %1%", nic);
+#endif
 					if (l_ip != "")
 					{
 						udp_socket_.bind(local_endpoint, error);
@@ -1249,7 +1275,7 @@ bool WebOsClient::Impl::setSessionKey(std::string Key, std::string deviceid)
 		static std::mutex prefslock;
 		while (!prefslock.try_lock())
 			Sleep(TIMER_LOG_MUTEX);
-		std::ifstream i(path.c_str());
+		std::ifstream i{ std::filesystem::path(path) };
 		if (i.is_open())
 		{
 			i >> jsonPrefs;
@@ -1259,7 +1285,7 @@ bool WebOsClient::Impl::setSessionKey(std::string Key, std::string deviceid)
 		else
 			ERR("Failed to open config file to save new session key");
 
-		std::ofstream o(path.c_str());
+		std::ofstream o{ std::filesystem::path(path) };
 		if (o.is_open())
 		{
 			o << std::setw(4) << jsonPrefs << std::endl;

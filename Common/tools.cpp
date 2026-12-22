@@ -4,9 +4,11 @@
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
 
 #include "tools.h"
+#include <algorithm>
+#include <filesystem>
+#ifdef _WIN32
 #include <WinSock2.h>
 #include <ws2tcpip.h>
-#include <algorithm>
 //#include <MSTask.h>
 #include <taskschd.h>
 //#include <atlbase.h>
@@ -46,6 +48,7 @@ std::string tools::narrow(std::wstring input) {
 		return "";
 	return out;
 }
+#endif // _WIN32, see Linux/tools_linux.cpp
 std::string tools::tolower(std::string input)
 {
 	if (input.length() == 0)
@@ -113,6 +116,7 @@ std::vector<std::string> tools::stringsplit(std::string str, std::string token) 
 	}
 	return res;
 }
+#ifdef _WIN32
 //   Get string from control
 std::wstring tools::getWndText(HWND hWnd)
 {
@@ -121,6 +125,12 @@ std::wstring tools::getWndText(HWND hWnd)
 	GetWindowText(hWnd, &buf[0], len);
 	std::wstring text = &buf[0];
 	return text;
+}
+#endif
+void tools::removeFile(const std::wstring& file)
+{
+	std::error_code ec;
+	std::filesystem::remove(std::filesystem::path(file), ec);
 }
 void tools::replaceAllInPlace(std::string& str, const std::string& from, const std::string& to)
 {
@@ -150,6 +160,7 @@ std::string	tools::validateArgument(std::string argument, std::string validation
 	}
 	return "";
 }
+#ifdef _WIN32
 DWORD tools::keyCodeFromWmKeyDown(LPARAM lParam)
 {
 	// Keep the exact key identity (scan code + extended-key bits) so matching is layout/language independent.
@@ -273,6 +284,10 @@ std::string	tools::getSubnetMask(std::string input_ip)
 	}
 	return "255.255.255.0";
 }
+#endif
+#ifndef _WIN32
+#include <arpa/inet.h>
+#endif
 bool tools::isSameSubnet(const char* ip1, const char* ip2, const char* subnetMask)
 {
 	in_addr addr1, addr2, mask;
@@ -282,6 +297,7 @@ bool tools::isSameSubnet(const char* ip1, const char* ip2, const char* subnetMas
 
 	return (addr1.s_addr & mask.s_addr) == (addr2.s_addr & mask.s_addr);
 }
+#ifdef _WIN32
 bool tools::startScheduledTask(std::wstring task_folder, std::wstring task_name)
 {
 	
@@ -340,6 +356,7 @@ bool tools::startScheduledTask(std::wstring task_folder, std::wstring task_name)
 	CoUninitialize();
 	return true;
 }
+#endif
 bool tools::compareUsingWildcard(const std::wstring& text, const std::wstring& pattern) {
 	size_t text_index = 0;
 	size_t pattern_index = 0;
@@ -380,6 +397,7 @@ bool tools::compareUsingWildcard(const std::wstring& text, const std::wstring& p
 	// Match is successful only if both reached end
 	return pattern_index == pattern.size();
 }
+#ifdef _WIN32
 std::string tools::getIPfromLUID(uint64_t& luid)
 {
 	ULONG buffer_len = 0;
@@ -445,3 +463,4 @@ std::string	tools::getIPfromLUIDandEndpoint(uint64_t& value, std::string& destin
 	InetNtopA(AF_INET, &sourceAddress.Ipv4.sin_addr, ipBuffer, INET_ADDRSTRLEN);
 	return std::string(ipBuffer);
 }
+#endif

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Opens the settings window. The background service has to be installed on the system, which the window offers.
+#   --install     install or update the service
+#   --uninstall   remove the service, keep the configuration
+#   --cli ...     run lgtvcli
+HERE=$(dirname "$(readlink -f "$0")")
+export LGTV_COMPANION_SETUP="$HERE/usr/share/lgtv-companion/setup.sh"
+case "${1:-}" in
+	--install) exec /bin/sh "$LGTV_COMPANION_SETUP" ;;
+	--uninstall) exec /bin/sh "$LGTV_COMPANION_SETUP" --uninstall ;;
+	--cli) shift; exec "$HERE/usr/bin/lgtvcli" "$@" ;;
+esac
+exec "$HERE/usr/bin/lgtv-companion" "$@"

@@ -6,7 +6,12 @@
 #include "common_app_define.h"
 #include "tools.h"
 #include "preferences.h"
+#ifdef _WIN32
 #include <Shlobj_core.h>
+#endif
+#include <algorithm>
+#include <filesystem>
+#include <iomanip>
 #include <nlohmann/json.hpp>
 #include <fstream>
 
@@ -68,7 +73,9 @@ using			json = nlohmann::json;
 
 Preferences::Preferences(std::wstring configuration_file_name)
 {
+#ifdef _WIN32
 	TCHAR szPath[MAX_PATH];
+#endif
 	nlohmann::json restart_strings;
 	try
 	{
@@ -112,6 +119,7 @@ Preferences::Preferences(std::wstring configuration_file_name)
 			lg_api_buttons += str.value().get<std::string>();
 			lg_api_buttons += " ";
 		}	
+#ifdef _WIN32
 		if (SUCCEEDED(SHGetFolderPath(NULL, CSIDL_COMMON_APPDATA, NULL, 0, szPath)))
 		{
 			std::wstring path = szPath;
@@ -120,11 +128,15 @@ Preferences::Preferences(std::wstring configuration_file_name)
 			path += APPNAME;
 			path += L"\\";
 			CreateDirectory(path.c_str(), NULL);
+#else
+		{
+			std::wstring path = tools::dataPath();
+#endif
 			data_path_ = tools::narrow(path);
 			configuration_file_ = path;
 			configuration_file_ += configuration_file_name;
 
-			std::ifstream i(configuration_file_.c_str());
+			std::ifstream i{ std::filesystem::path(configuration_file_) };
 			if (i.is_open())
 			{
 				nlohmann::json j;
@@ -510,7 +522,9 @@ void Preferences::resetSessionKeys(bool reset)
 bool Preferences::Preferences::writeToDisk(void)
 {
 	nlohmann::json prefs, p;
+#ifdef _WIN32
 	CreateDirectory(tools::widen(data_path_).c_str(), NULL);
+#endif
 	
 	// do we need to upgrade the api key version
 	if (resetSessionKeys_)
@@ -525,7 +539,7 @@ bool Preferences::Preferences::writeToDisk(void)
 	{
 		try
 		{
-			std::ifstream i(configuration_file_.c_str());
+			std::ifstream i{ std::filesystem::path(configuration_file_) };
 			if (i.is_open())
 			{
 				i >> p;
@@ -638,7 +652,7 @@ bool Preferences::Preferences::writeToDisk(void)
 
 	if (!prefs.empty())
 	{
-		std::ofstream i(configuration_file_.c_str());
+		std::ofstream i{ std::filesystem::path(configuration_file_) };
 		if (!i.is_open())
 			return false;
 		i << std::setw(4) << prefs << std::endl;

@@ -1,9 +1,12 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
+#endif
 
 #include "button_client.h"
+#include "../Common/platform.h"
 #include "../Common/log.h"
 #include <boost/beast/core.hpp>
 #include <boost/beast/ssl.hpp>
@@ -11,6 +14,8 @@
 #include <boost/beast/websocket/ssl.hpp>
 #include <boost/asio.hpp>
 #include <queue>
+#include <list>
+#include <optional>
 
 // timers
 #define			TIMER_ASYNC_TIMEOUT					3000	// milliseconds before async_connect and async_handshake SSL timeout
@@ -78,6 +83,7 @@ private:
 	std::optional<beast::websocket::stream<beast::tcp_stream>> ws_tcp_;
 	std::optional<beast::websocket::stream<beast::ssl_stream<beast::tcp_stream>>> ws_;
 	beast::flat_buffer buffer_;
+	std::string write_buffer_; // must outlive async_write
 	std::string host_;
 	int socket_status_ = SOCKET_DISCONNECTED;
 	std::string path_;
@@ -151,27 +157,28 @@ void ButtonClient::Impl::enqueueWork(ButtonWork& work)
 		});
 }
 void ButtonClient::Impl::send(std::string data, std::string log_message) {
+	write_buffer_ = std::move(data);
 	if (device_settings_.ssl)
 	{
 		if (work_.type_ != WORK_KEEPALIVE || LOG_KEEPALIVE)
 		{
 			if (log_message == "")
-				DEBUG("[B] > > > SEND > > >: %1%", data);
+				DEBUG("[B] > > > SEND > > >: %1%", write_buffer_);
 			else
 				DEBUG("[B] > > > SEND > > >: [%1%]", log_message);
 		}
-		ws_->async_write(net::buffer(data), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
+		ws_->async_write(net::buffer(write_buffer_), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
 	}
 	else
 	{
 		if (work_.type_ != WORK_KEEPALIVE || LOG_KEEPALIVE)
 		{
 			if (log_message == "")
-				DEBUG("[B] > > > SEND (non-ssl) > > >: %1%", data);
+				DEBUG("[B] > > > SEND (non-ssl) > > >: %1%", write_buffer_);
 			else
 				DEBUG("[B] > > > SEND (non-ssl) > > >: [%1%]", log_message);
 		}
-		ws_tcp_->async_write(net::buffer(data), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
+		ws_tcp_->async_write(net::buffer(write_buffer_), beast::bind_front_handler(&Impl::onWrite, shared_from_this()));
 	}
 }
 void ButtonClient::Impl::read(void) {

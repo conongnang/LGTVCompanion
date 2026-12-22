@@ -1,0 +1,31 @@
+[Unit]
+Description=LGTV Companion - turns LG webOS TVs on and off with this PC
+Documentation=https://github.com/JPersson77/LGTVCompanion
+Wants=dbus.socket
+After=dbus.socket systemd-logind.service network.target
+
+[Service]
+ExecStart=/usr/local/bin/lgtv-companiond
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+UMask=0027
+RuntimeDirectory=lgtv-companion
+
+# NET_ADMIN: neighbour entry for wake-on-LAN. NET_RAW: choose the network interface. CHOWN: group of the socket
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN
+ProtectSystem=strict
+# Not StateDirectory=, which would reset the group that is allowed to read the configuration
+ReadWritePaths=/var/lib/lgtv-companion
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Input devices are only opened while the displays are off and the TV looks disconnected
+DevicePolicy=closed
+DeviceAllow=char-input r
+
+[Install]
+WantedBy=multi-user.target

@@ -6,7 +6,11 @@
 #define			CONFIG_FILE						L"config.json"
 #define			LOG_FILE						L"log.txt"
 #define			WINDOW_CLASS_UNIQUE				L"YOLOx0x0x0181818"
+#ifdef _WIN32
 #define         PIPENAME                        TEXT("\\\\.\\pipe\\LGTVyolo")
+#else
+#define         PIPENAME                        L"/run/lgtv-companion/control.sock"
+#endif
 #define			NOTIFY_NEW_COMMANDLINE			1
 #define         NEWRELEASELINK                  L"https://github.com/JPersson77/LGTVCompanion/releases"
 #define         VERSIONCHECKLINK                L"https://api.github.com/repos/JPersson77/LGTVCompanion/releases/latest"

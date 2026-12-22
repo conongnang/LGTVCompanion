@@ -1,0 +1,6 @@
+#!/bin/sh
+# NetworkManager pre-down hook. NetworkManager waits for it, so that the TV can still be reached when the PC suspends.
+# The daemon ignores it unless the system is about to sleep.
+[ "$2" = pre-down ] || exit 0
+timeout 5 /usr/local/bin/lgtv-companiond --nm-pre-down
+exit 0

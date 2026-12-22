@@ -5,7 +5,7 @@
 
 #include "log.h"
 #include "tools.h"
-#include <Windows.h>
+#include "platform.h"
 #include <mutex>
 #include <fstream>
 #include <filesystem>
@@ -102,7 +102,11 @@ void Logging::Impl::writeToDisk(int type, std::string id, std::string log_messag
 	if (log_message != "" && log_message != " ")
 	{
 		time(&rawtime);
+#ifdef _WIN32
 		localtime_s(&timeinfo, &rawtime);
+#else
+		localtime_r(&rawtime, &timeinfo);
+#endif
 		strftime(buffer, 80, "[%a %b %d ", &timeinfo);
 		if (last_log_date_ != buffer)
 			out = buffer;

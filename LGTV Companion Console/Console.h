@@ -1,11 +1,11 @@
 #pragma once
-#include <Windows.h>
+#include "../Common/platform.h"
 #include <string>
 #include <nlohmann/json.hpp>
 #include "../Common/device.h"
 
 struct EVENT {
-	DWORD												dwType = NULL;
+	DWORD												dwType = 0;
 	std::string											request_uri;
 	std::string											request_payload_json;
 	std::string											luna_system_setting_category;

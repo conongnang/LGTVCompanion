@@ -1,7 +1,9 @@
+#ifdef _WIN32
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
+#endif
 
 #include "companion.h"
 #include "web_os_client.h"
@@ -15,7 +17,13 @@
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <sstream>
+#include <filesystem>
+#include <iomanip>
+#include <thread>
+#include <atomic>
+#ifdef _WIN32
 #include <tlhelp32.h>
+#endif
 
 using			json = nlohmann::json;
 
@@ -62,7 +70,7 @@ private:
 	time_t												time_last_power_on = 0;
 	time_t												time_last_suspend = 0;
 	bool												user_idle_mode_log_ = true;
-	int													event_log_callback_status_ = NULL;
+	int													event_log_callback_status_ = 0;
 	std::vector<std::string>							host_ips_;
 	std::shared_ptr<Logging>							log_;
 	std::shared_ptr<IpcServer2>							ipc_server_;
@@ -103,6 +111,10 @@ public:
 Companion::Impl::Impl(Preferences& settings) 
 	: prefs_(settings)
 {
+#ifndef _WIN32
+	// TVs use small self-signed certificates, which the default security level of OpenSSL 3 can reject
+	SSL_CTX_set_security_level(ctx_.native_handle(), 0);
+#endif
 	ioc_started_.store(false);
 	ioc_reset_.store(true);
 	prefs_.topology_support_ = false; //disable initially
@@ -140,7 +152,7 @@ Companion::Impl::Impl(Preferences& settings)
 			{
 				std::wstring file = tools::widen(prefs_.data_path_);
 				file += TOPOLOGY_CONFIG_FILE;
-				DeleteFile(file.c_str());
+				tools::removeFile(file);
 			}
 		}
 		host_ips_ = tools::getLocalIP();
@@ -265,7 +277,7 @@ void Companion::Impl::clearTopology(void){
 std::string	 Companion::Impl::loadSavedTopologyConfiguration(void){
 	std::wstring file = tools::widen(prefs_.data_path_);
 	file += TOPOLOGY_CONFIG_FILE;
-	std::ifstream i(file.c_str());
+	std::ifstream i{ std::filesystem::path(file) };
 	if (i.is_open())
 	{
 		try
@@ -305,7 +317,9 @@ void Companion::Impl::saveTopologyConfiguration(void){
 		return;
 	nlohmann::json topology_json;
 	std::wstring file = tools::widen(prefs_.data_path_);
+#ifdef _WIN32
 	CreateDirectory(file.c_str(), NULL);
+#endif
 	file += TOPOLOGY_CONFIG_FILE;
 	topology_json[PREFS_JSON_NODE][PREFS_JSON_VERSION] = (int)prefs_.version_;
 	for (auto& session : sessions_)
@@ -313,7 +327,7 @@ void Companion::Impl::saveTopologyConfiguration(void){
 			topology_json[PREFS_JSON_NODE][PREFS_JSON_TOPOLOGY_NODE].push_back(tools::tolower(session->device_.id));
 	if (!topology_json.empty())
 	{
-		std::ofstream i(file.c_str());
+		std::ofstream i{ std::filesystem::path(file) };
 		if (i.is_open())
 		{
 			i << std::setw(4) << topology_json << std::endl;
@@ -400,6 +414,7 @@ void Companion::Impl::dispatchEvent(Event& event) {
 		time_last_suspend = pp_entry;
 		
 		//buy some time during suspend. Hack which seems to preserve network connectivity during suspend
+#ifdef _WIN32
 		SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_CONTINUOUS);
 		Sleep(100);
 		while (isBusy() && time(0) - pp_entry < 9)
@@ -408,6 +423,15 @@ void Companion::Impl::dispatchEvent(Event& event) {
 			Sleep(100);
 		}
 		SetThreadExecutionState(ES_CONTINUOUS);
+#else
+		// The daemon holds a logind delay lock, which is limited to 5 seconds by default
+		for (int i = 0; i < 80; i++)
+		{
+			Sleep(50);
+			if (!isBusy())
+				break;
+		}
+#endif
 		break;
 	case EVENT_SYSTEM_REBOOT:
 		remote_client_connected_ = false;
@@ -446,6 +470,7 @@ void Companion::Impl::dispatchEvent(Event& event) {
 }
 bool Companion::Impl::isScreensaverActive(void)
 {
+#ifdef _WIN32
 	// Iterate over currently running processes
 	PROCESSENTRY32 entry;
 	entry.dwSize = sizeof(PROCESSENTRY32);
@@ -466,6 +491,7 @@ bool Companion::Impl::isScreensaverActive(void)
 		}
 	} while (Process32Next(snapshot, &entry));
 	CloseHandle(snapshot);
+#endif
 	return false;
 }
 bool Companion::Impl::setHdmiInput(Event& event, SessionWrapper& session)
@@ -652,7 +678,9 @@ void Companion::Impl::processEvent(Event& event, SessionWrapper& session)
 			thread_pool.emplace_back(
 				[self_ = shared_from_this()]
 				{
+#ifdef _WIN32
 					SetThreadUILanguage(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US));
+#endif
 					self_->ioc_.run();
 				});
 			thread_pool[i].detach();
@@ -794,7 +822,11 @@ void Companion::Impl::ipcCallback(std::wstring message, bool recursive)
 				ERR_("Daemon", "Invalid message. Too few parameters!");
 				continue;
 			}
+#ifdef _WIN32
 			DWORD sessionid = WTSGetActiveConsoleSessionId();
+#else
+			DWORD sessionid = 0; // no session agent on Linux
+#endif
 			std::string physical_console = std::to_string(sessionid);
 			std::string daemon_id = words[1];
 			std::string daemon_command = tools::tolower(words[2]);
@@ -876,7 +908,7 @@ void Companion::Impl::ipcCallback(std::wstring message, bool recursive)
 					clearTopology();
 					std::wstring file = tools::widen(prefs_.data_path_);
 					file += TOPOLOGY_CONFIG_FILE;
-					DeleteFile(file.c_str());
+					tools::removeFile(file);
 					continue;
 				}
 				else if (topology_command == "undetermined")
@@ -1153,7 +1185,7 @@ void Companion::Impl::ipcCallback(std::wstring message, bool recursive)
 		{
 			std::wstring log = tools::widen(prefs_.data_path_);
 			log += LOG_FILE;
-			DeleteFile(log.c_str());
+			tools::removeFile(log);
 			continue;
 		}
 		else if (command == "idle")										// USER IDLE MODE FORCED (INFO ONLY AS IT IS ENFORCED IN DAEMON)
@@ -1638,11 +1670,11 @@ void Companion::Impl::systemEvent(int e, std::string data) {
 		event_log_callback_status_ = EVENT_SHUTDOWN_TYPE_UNSURE;
 		break;
 	case EVENT_SHUTDOWN_TYPE_UNDEFINED:
-		event_log_callback_status_ = NULL;
+		event_log_callback_status_ = 0;
 		break;
 	case EVENT_SHUTDOWN_TYPE_ERROR:
 		DEBUG_("System", "Invalid or unexpected XML received in Event Subscription!");
-//		event_log_callback_status_ = NULL;
+//		event_log_callback_status_ = 0;
 		break;
 	case EVENT_SYSTEM_SHUTDOWN:
 		if (event_log_callback_status_ == EVENT_SHUTDOWN_TYPE_REBOOT)

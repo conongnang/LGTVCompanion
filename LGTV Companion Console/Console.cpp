@@ -1,9 +1,11 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
+#endif
 
-#include "console.h"
+#include "Console.h"
 #include "../Common/lg_api.h"
 //#include "../Common/ipc.h"
 #include "../Common/preferences.h"
@@ -19,14 +21,29 @@
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl/stream.hpp>
+#ifdef _WIN32
 #include <WinSock2.h>
+#else
+#include "../Linux/ipc_v2_linux.h"
+#include "../LGTV Companion Service/transient_arp.h"
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+#include <atomic>
+#include <iomanip>
+#include <thread>
 #include <vector>
 #include <algorithm>
 #include <sstream>
+#ifdef _WIN32
 #include <netioapi.h>
 
 #pragma comment(lib, "Ws2_32.lib")
 #pragma comment(lib, "Iphlpapi.lib")
+#endif
 
 #define			APPNAME_SHORT							"LGTVcli"
 #define			APPNAME_FULL							"LGTV Companion CLI"
@@ -49,8 +66,79 @@ namespace						ssl = boost::asio::ssl;					// from <boost/asio/ssl.hpp>
 
 Preferences						Prefs(CONFIG_FILE);
 std::atomic_bool				bTerminateThread = { false };
+#ifdef _WIN32
 WSADATA							WSAData;
+#endif
 bool							bOutputContainsManyResults = false;
+
+#ifndef _WIN32
+// TVs sometimes accept a connection and then do not answer. Reads have no timeout here, so a thread
+// shuts the socket down if the current step takes too long, which makes the read fail.
+static std::atomic<int>	watchdogStep{ 0 };
+static bool				bConnected = false;
+static bool				bRequestSent = false;
+
+static void Watchdog(int fd, int ms)
+{
+	int step = ++watchdogStep;
+	int copy = dup(fd); // stays valid if the socket is closed in the meantime
+	if (copy < 0)
+		return;
+	std::thread([=] {
+		Sleep(ms);
+		if (watchdogStep == step)
+			shutdown(copy, SHUT_RDWR);
+		close(copy);
+		}).detach();
+}
+// Tries again if the connection failed before the request was sent, so that nothing is executed twice
+template <typename F> static nlohmann::json Retry(F attempt)
+{
+	nlohmann::json response;
+	for (int i = 0; i < 3; i++)
+	{
+		bConnected = bRequestSent = false;
+		response = attempt();
+		++watchdogStep;
+		if (!response.contains("error") || !bConnected || bRequestSent || response["error"].get<std::string>().rfind("exception", 0) != 0)
+			break;
+	}
+	return response;
+}
+#endif
+static void BeforeRequest(tcp::socket& socket)
+{
+#ifndef _WIN32
+	bRequestSent = true;
+	Watchdog(socket.native_handle(), 8000);
+#endif
+}
+static tcp::endpoint ConnectSocket(tcp::socket& socket, const tcp::resolver::results_type& results)
+{
+#ifdef _WIN32
+	return net::connect(socket, results);
+#else
+	// By default Linux tries for about two minutes to reach a device that does not answer. Limit that to about 3 seconds
+	boost::system::error_code ec = net::error::host_not_found;
+	for (auto& entry : results)
+	{
+		int syn_retries = 1;
+		socket.close(ec);
+		socket.open(entry.endpoint().protocol(), ec);
+		if (ec)
+			continue;
+		setsockopt(socket.native_handle(), IPPROTO_TCP, TCP_SYNCNT, &syn_retries, sizeof(syn_retries));
+		socket.connect(entry.endpoint(), ec);
+		if (!ec)
+		{
+			bConnected = true;
+			Watchdog(socket.native_handle(), 3000);
+			return entry.endpoint();
+		}
+	}
+	throw boost::system::system_error(ec);
+#endif
+}
 
 int main(int argc, char* argv[])
 {
@@ -71,6 +159,7 @@ int main(int argc, char* argv[])
 		std::cout << err.dump() << std::endl;
 		return 0;
 	}
+#ifdef _WIN32
 	// starting up winsock
 	if (WSAStartup(MAKEWORD(2, 2), &WSAData) != 0)
 	{
@@ -78,6 +167,7 @@ int main(int argc, char* argv[])
 		std::cout << err.dump() << std::endl;
 		return 0;
 	}
+#endif
 	// push all arguments into a vector of string vectors
 	std::vector<std::string> words;
 	for (int i = 1; i < argc; i++)
@@ -108,11 +198,17 @@ int main(int argc, char* argv[])
 	// check that devices are configured
 	if (Prefs.devices_.size() == 0)
 	{
+#ifdef _WIN32
 		err["error"] = "No devices configured. Please start LGTV Companion UI to configure your devices.";
+#else
+		err["error"] = "No devices configured, or no permission to read " + tools::narrow(tools::dataPath() + CONFIG_FILE) + ". Add a device with: sudo lgtv-companiond --add-device";
+#endif
 		std::cout << err.dump() << std::endl;
 		return 0;
 	}
+#ifdef _WIN32
 	SetThreadExecutionState(ES_AWAYMODE_REQUIRED | ES_CONTINUOUS);
+#endif
 	std::string json_output_type = JSON_OUTPUT_DEFAULT;
 	std::string field;
 	for (auto& words : CmdLine)
@@ -180,8 +276,10 @@ int main(int argc, char* argv[])
 		}
 
 	}
+#ifdef _WIN32
 	SetThreadExecutionState(ES_CONTINUOUS);
 	WSACleanup();
+#endif
 	return 0;
 }
 void iterateJsonKeys(const nlohmann::json& json_obj, std::string key_value) 
@@ -275,6 +373,28 @@ std::string ProcessCommand(std::vector<std::string>& words)
 		else
 			iError = 1;
 	}
+#ifndef _WIN32
+	else if (command == "status")												// STATE OF THE DAEMON
+	{
+		std::string reply;
+		if (ipc::sendToDaemon("@status", &reply))
+			return reply;
+		return "{\"error\":\"The LGTV Companion daemon is not running, or access was denied.\"}";
+	}
+	else if (command == "autoenable" || command == "autodisable" || command == "streaming_connect" || command == "streaming_disconnect" || command == "clearlog")	// HANDLED BY THE DAEMON
+	{
+		std::string line = "-" + command;
+		for (auto& device : _Devices(words, 1))
+			line += device.find(' ') == std::string::npos ? " " + device : " \"" + device + "\"";
+		nlohmann::json result;
+		if (ipc::sendToDaemon(line))
+			result["info"] = "Sent to the LGTV Companion daemon.";
+		else
+			result["error"] = "The LGTV Companion daemon is not running, or access was denied.";
+		result["command"] = command;
+		return result.dump();
+	}
+#endif
 	else if (command == "poweron")												// POWER ON
 		return CreateEvent_system(EVENT_FORCE_DISPLAYON, _Devices(words, 1));
 	else if (command == "poweroff")												// POWER OFF
@@ -985,7 +1105,7 @@ nlohmann::json CreateRawLunaJson(std::string lunauri, nlohmann::json params)
 	payload["onfail"] = event;
 	return CreateRequestJson(LG_URI_CREATEALERT, payload.dump());
 }
-nlohmann::json SendRequest(Device device, nlohmann::json request, bool isLuna)
+static nlohmann::json SendRequestAttempt(Device device, nlohmann::json request, bool isLuna)
 {
 	nlohmann::json response;
 	if (device.session_key == "")
@@ -1011,7 +1131,7 @@ nlohmann::json SendRequest(Device device, nlohmann::json request, bool isLuna)
 			websocket::stream<beast::ssl_stream<tcp::socket>> wss{ ioc, ctx };
 			websocket::stream<tcp::socket> ws{ ioc };
 			auto const results = resolver.resolve(host, device.ssl ? PORT_SSL : PORT);
-			auto ep = net::connect(device.ssl ? get_lowest_layer(wss) : ws.next_layer(), results);
+			auto ep = ConnectSocket(device.ssl ? get_lowest_layer(wss) : ws.next_layer(), results);
 			if (device.ssl)
 				SSL_set_tlsext_host_name(wss.next_layer().native_handle(), host.c_str()); //SSL set SNI Hostname	
 			host += ':' + std::to_string(ep.port()); //build the host string for the decorator	
@@ -1067,6 +1187,7 @@ nlohmann::json SendRequest(Device device, nlohmann::json request, bool isLuna)
 			}
 
 			// send the json request
+			BeforeRequest(device.ssl ? get_lowest_layer(wss) : ws.next_layer());
 			if (device.ssl)
 			{
 				wss.write(net::buffer(request.dump()));
@@ -1151,7 +1272,7 @@ nlohmann::json SendRequest(Device device, nlohmann::json request, bool isLuna)
 fn_end:
 	return response;
 }
-nlohmann::json SendButtonRequest(Device device, std::string button)
+static nlohmann::json SendButtonRequestAttempt(Device device, std::string button)
 {
 	nlohmann::json response;
 	if (device.session_key == "")
@@ -1177,7 +1298,7 @@ nlohmann::json SendButtonRequest(Device device, std::string button)
 			websocket::stream<beast::ssl_stream<tcp::socket>> wss{ ioc, ctx };
 			websocket::stream<tcp::socket> ws{ ioc };
 			auto const results = resolver.resolve(host, device.ssl ? PORT_SSL : PORT);
-			auto ep = net::connect(device.ssl ? get_lowest_layer(wss) : ws.next_layer(), results);
+			auto ep = ConnectSocket(device.ssl ? get_lowest_layer(wss) : ws.next_layer(), results);
 			if (device.ssl)
 				SSL_set_tlsext_host_name(wss.next_layer().native_handle(), host.c_str()); //SSL set SNI Hostname	
 			host += ':' + std::to_string(ep.port()); //build the host string for the decorator	
@@ -1230,6 +1351,7 @@ nlohmann::json SendButtonRequest(Device device, std::string button)
 				goto fn_end;
 			}
 			// request endpoint
+			BeforeRequest(device.ssl ? get_lowest_layer(wss) : ws.next_layer());
 			std::string input_socket_request = CreateRequestJson(LG_URI_GETINPUTSOCKET).dump();
 			if (device.ssl)
 			{
@@ -1283,7 +1405,7 @@ nlohmann::json SendButtonRequest(Device device, std::string button)
 						websocket::stream<tcp::socket> wsx{ iocx };
 
 						auto const resultsx = resolverx.resolve(device.ip, device.ssl ? PORT_SSL : PORT);
-						auto epx = net::connect(device.ssl ? get_lowest_layer(wssx) : wsx.next_layer(), resultsx);
+						auto epx = ConnectSocket(device.ssl ? get_lowest_layer(wssx) : wsx.next_layer(), resultsx);
 						if (device.ssl)
 							SSL_set_tlsext_host_name(wssx.next_layer().native_handle(), device.ip.c_str()); //SSL set SNI Hostname	
 						//		host += ':' + std::to_string(ep.port()); //build the host string for the decorator	
@@ -1393,7 +1515,7 @@ nlohmann::json PowerOnDevice(Device device)
 				websocket::stream<beast::ssl_stream<tcp::socket>> wss{ ioc, ctx };
 				websocket::stream<tcp::socket> ws{ ioc };
 				auto const results = resolver.resolve(host, device.ssl ? PORT_SSL : PORT);
-				auto ep = net::connect(device.ssl ? get_lowest_layer(wss) : ws.next_layer(), results);
+				auto ep = ConnectSocket(device.ssl ? get_lowest_layer(wss) : ws.next_layer(), results);
 				if (device.ssl)
 					SSL_set_tlsext_host_name(wss.next_layer().native_handle(), host.c_str()); 	//SSL set SNI Hostname
 				host += ':' + std::to_string(ep.port()); //build the host string for the decorator		
@@ -1510,6 +1632,7 @@ fn_end:
 	bTerminateThread = true;
 	return response;
 }
+#ifdef _WIN32
 namespace {
 	class NetEntryDeleter final {
 	public:
@@ -1680,6 +1803,68 @@ void Thread_WOL(Device device)
 		closesocket(WOLsocket);
 	return;
 }
+#else
+void Thread_WOL(Device device)
+{
+	std::vector<std::string> targets;
+	if (device.wake_method == WOL_TYPE_NETWORKBROADCAST || device.wake_method == WOL_TYPE_AUTO)
+		targets.push_back("255.255.255.255");
+	if (device.wake_method == WOL_TYPE_IP || device.wake_method == WOL_TYPE_AUTO)
+		targets.push_back(device.ip);
+	in_addr ip{}, mask{};
+	if ((device.wake_method == WOL_TYPE_SUBNETBROADCAST || device.wake_method == WOL_TYPE_AUTO)
+		&& inet_pton(AF_INET, device.ip.c_str(), &ip) == 1 && inet_pton(AF_INET, device.subnet.c_str(), &mask) == 1)
+	{
+		char broadcast[INET_ADDRSTRLEN] = {};
+		ip.s_addr |= ~mask.s_addr;
+		targets.push_back(inet_ntop(AF_INET, &ip, broadcast, sizeof(broadcast)));
+	}
+	const std::string nic = tools::getInterfaceForIP(device.ip);
+	const time_t start = time(0);
+
+	//send WOL packets every second until timeout, or until the calling thread has ended
+	while (!bTerminateThread && time(0) - start < Prefs.power_on_timeout_ + 1)
+	{
+		for (std::string mac_str : device.mac_addresses)
+		{
+			mac_str.erase(std::remove_if(mac_str.begin(), mac_str.end(), [](unsigned char c) { return !isxdigit(c); }), mac_str.end());
+			if (mac_str.size() != 12)
+				continue;
+			unsigned char mac[6], packet[102];
+			for (int i = 0; i < 6; i++)
+				mac[i] = (unsigned char)std::stoul(mac_str.substr(i * 2, 2), nullptr, 16);
+			memset(packet, 0xFF, 6);
+			for (int i = 1; i <= 16; i++)
+				memcpy(&packet[i * 6], mac, 6);
+
+			int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+			if (fd < 0)
+				continue;
+			int on = 1;
+			setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+			if (!nic.empty())
+				setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, nic.c_str(), (socklen_t)nic.size());
+			for (auto& target : targets)
+			{
+				TransientArp arp; // has an effect only with CAP_NET_ADMIN
+				if (target == device.ip)
+				{
+					NET_LUID unused{};
+					std::string status;
+					arp.createTransientLocalNetEntry(device.ip, mac, unused, status);
+				}
+				sockaddr_in destination{};
+				destination.sin_family = AF_INET;
+				destination.sin_port = htons(9);
+				inet_pton(AF_INET, target.c_str(), &destination.sin_addr);
+				sendto(fd, packet, sizeof(packet), 0, (sockaddr*)&destination, sizeof(destination));
+			}
+			close(fd);
+		}
+		Sleep(1000);
+	}
+}
+#endif
 std::string helpText(void)
 {
 	std::string response=
@@ -1689,4 +1874,20 @@ std::string helpText(void)
 	ver += tools::narrow(APP_VERSION);
 	tools::replaceAllInPlace(response, "%%VER%%", ver);
 	return response;
+}
+nlohmann::json SendRequest(Device device, nlohmann::json request, bool isLuna)
+{
+#ifdef _WIN32
+	return SendRequestAttempt(device, request, isLuna);
+#else
+	return Retry([&] { return SendRequestAttempt(device, request, isLuna); });
+#endif
+}
+nlohmann::json SendButtonRequest(Device device, std::string button)
+{
+#ifdef _WIN32
+	return SendButtonRequestAttempt(device, button);
+#else
+	return Retry([&] { return SendButtonRequestAttempt(device, button); });
+#endif
 }
