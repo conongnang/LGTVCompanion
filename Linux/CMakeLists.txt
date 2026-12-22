@@ -31,6 +31,7 @@ target_link_libraries(core PUBLIC Boost::headers OpenSSL::SSL OpenSSL::Crypto nl
 
 add_executable(lgtv-companiond
 	daemon.cpp
+	address_keeper.cpp
 	"${ROOT}/LGTV Companion Service/button_client.cpp"
 	"${ROOT}/LGTV Companion Service/companion.cpp"
 	"${ROOT}/LGTV Companion Service/web_os_client.cpp")

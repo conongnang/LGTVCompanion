@@ -1,0 +1,4 @@
+# A system with systemd and the NetworkManager of the current Fedora, which Bazzite is based on
+FROM registry.fedoraproject.org/fedora:latest
+RUN dnf -qy install systemd NetworkManager dbus-daemon dnsmasq iproute openssl python3 python3-dbus python3-gobject-base python3-websockets procps-ng
+CMD ["/sbin/init"]

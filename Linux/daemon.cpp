@@ -3,6 +3,7 @@
 //   logind PrepareForSleep / PrepareForShutdown	-> suspend, resume, shutdown, reboot
 //   /sys/class/drm/*/dpms							-> displays on / off
 //   NetworkManager pre-down hook					-> the TV is off before the network goes down for suspend
+#include "address_keeper.h"
 #include "../LGTV Companion Service/companion.h"
 #include "../Common/common_app_define.h"
 #include "../Common/tools.h"
@@ -132,6 +133,7 @@ class Daemon
 	Displays last_reading_ = Displays::Unknown;
 	int same_readings_ = 0;
 	InputActivity input_;
+	AddressKeeper addresses_;
 	const std::string drm_ = environment("LGTV_COMPANION_DRM", "/sys/class/drm");
 
 	void takeLock()
@@ -245,7 +247,7 @@ class Daemon
 	}
 
 public:
-	explicit Daemon(Companion& companion) : companion_(companion) {}
+	Daemon(Companion& companion, std::vector<std::string> tvs) : companion_(companion), addresses_(std::move(tvs)) {}
 	~Daemon()
 	{
 		releaseLock();
@@ -259,7 +261,9 @@ public:
 			return;
 		suspended_ = true;
 		suspending_ = true;
+		addresses_.start();
 		companion_.systemEvent(EVENT_SYSTEM_SUSPEND); // returns when the TV is off
+		addresses_.stop();
 	}
 	std::string control(const std::string& request)
 	{
@@ -307,6 +311,11 @@ public:
 	{
 		if (suspending_ || shutting_down_) // the displays go off by themselves
 			return;
+		{
+			std::lock_guard<std::mutex> guard(suspend_mutex_); // the network hook may be first to report a suspend
+			if (!suspended_)
+				addresses_.update();
+		}
 		Displays reading = readDisplays(drm_);
 		same_readings_ = reading == last_reading_ ? same_readings_ + 1 : 1;
 		last_reading_ = reading;
@@ -526,7 +535,10 @@ int main(int argc, char* argv[])
 	int result;
 	{
 		Companion companion(prefs);
-		Daemon daemon(companion);
+		std::vector<std::string> tvs;
+		for (auto& device : prefs.devices_)
+			tvs.push_back(device.ip);
+		Daemon daemon(companion, tvs);
 		if (!daemon.connect())
 			return 1;
 		daemon_ptr = &daemon;

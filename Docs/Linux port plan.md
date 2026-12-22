@@ -3,7 +3,7 @@
 Targets: **Bazzite** (desktop and Gaming Mode) and **CachyOS**, on KDE Plasma Wayland first, GNOME Wayland second.
 Not targeted at first: X11, SteamOS, distributions without systemd.
 
-**Status, December 2026:** phases 1 to 3 are implemented for Bazzite in `Linux/`, see [Linux.md](Linux.md). A basic settings window (Qt 6, part of phase 6) exists too. Idle, topology and CachyOS packaging are not. Differences from this plan: everything is stored in `/var/lib/lgtv-companion`, socket access is decided by file permissions instead of `SO_PEERCRED`, and the Windows build was not re-tested. Real suspend, shutdown and screen-off on hardware are still to be tested. Items marked **[verify]** are assumptions.
+**Status, December 2026:** phases 1 to 3 are implemented for Bazzite in `Linux/`, see [Linux.md](Linux.md). A basic settings window (Qt 6, part of phase 6) exists too. Idle, topology and CachyOS packaging are not. Differences from this plan: everything is stored in `/var/lib/lgtv-companion`, socket access is decided by file permissions instead of `SO_PEERCRED`, and the Windows build was not re-tested. Suspend, resume and screen-off were confirmed on hardware, shutdown and reboot are still to be tested. Items marked **[verify]** are assumptions.
 
 ## 1. Approach
 

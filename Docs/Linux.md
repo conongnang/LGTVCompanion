@@ -46,6 +46,8 @@ On the TV, turn on "Turn on via Wi-Fi" / "Quick Start+" like for the Windows ver
 | Reboot | stays on |
 | Displays turned off by the desktop for 2 seconds, and on again | off, on |
 
+On suspend, NetworkManager drops a DHCP address right away and then waits for the hook of LGTV Companion. The service puts the address back until the TV is off.
+
 The state of the displays is read from the kernel, so it does not depend on the desktop environment.
 
 At suspend the network goes down at the same moment. A NetworkManager hook therefore holds it up until the TV is off, for up to 4 seconds.
